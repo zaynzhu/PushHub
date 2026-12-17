@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PushHub 收件箱</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <h1>PushHub</h1>
+    <form id="auth" class="auth">
+      <label class="visually-hidden" for="admin-key">管理密钥</label>
+      <input id="admin-key" type="password" autocomplete="off" spellcheck="false" placeholder="管理密钥">
+      <button type="submit">连接</button>
+    </form>
+    <div id="session" class="session" hidden>
+      <span>已连接</span>
+      <button id="refresh" type="button" class="link">刷新</button>
+      <button id="disconnect" type="button" class="link">断开</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="error" class="error" role="alert"></p>
+
+    <section id="gate" class="gate">
+      <h2>连接到你的收件箱</h2>
+      <p>输入管理密钥后，可以查看事件并处理待办。发送事件用的来源密钥不能查看收件箱。</p>
+    </section>
+
+    <div id="inbox" hidden>
+      <h2 class="page-title">收件箱</h2>
+
+      <section class="block" aria-labelledby="pending-title">
+        <div class="block-head">
+          <h2 id="pending-title" tabindex="-1">待处理</h2>
+          <span id="pending-count" class="count" aria-label="待处理数量"></span>
+        </div>
+        <p id="pending-empty" class="quiet" hidden>没有需要你处理的事情。</p>
+        <ul id="pending-rows" class="rows"></ul>
+      </section>
+
+      <section class="block" aria-labelledby="recent-title">
+        <div class="block-head">
+          <h2 id="recent-title">最近动态</h2>
+        </div>
+        <p id="recent-empty" class="quiet" hidden>还没有收到任何事件。</p>
+        <div id="days"></div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

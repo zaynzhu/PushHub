@@ -1,0 +1,10 @@
+# 密钥与数据，禁止提交
+secrets.json
+data/
+
+__pycache__/
+.pytest_cache/
+.playwright-mcp/
+*.pyc
+
+.impeccable/

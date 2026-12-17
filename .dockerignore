@@ -1,0 +1,6 @@
+.git
+data
+secrets.json
+tests
+__pycache__
+.pytest_cache

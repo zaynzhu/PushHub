@@ -1,0 +1,22 @@
+services:
+  pushhub:
+    build: .
+    image: pushhub:local
+    container_name: pushhub
+    restart: unless-stopped
+    # 只发布到宿主机回环地址，局域网和公网都访问不到
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      SECRETS_FILE: /app/secrets.json
+    volumes:
+      - pushhub-data:/data
+      - ./secrets.json:/app/secrets.json:ro
+
+volumes:
+  pushhub-data:
+
+# 命名网络：NAS 上的其他容器接入后用 http://pushhub:8787 访问
+networks:
+  pushhub:
+    name: pushhub
