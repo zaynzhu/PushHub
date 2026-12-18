@@ -39,8 +39,9 @@ A personal event inbox that keeps what matters in one place and sends only what 
 - **Three event types** -- `record` is stored only; `alert` is stored and pushed; `action` is stored, pushed and marked pending until you handle it
 - **Survives restarts** -- Events and push tasks are written in the same SQLite transaction; a background thread pulls tasks from the database and resumes unsent ones after a restart
 - **Idempotent dedupe** -- `source + event_id` is unique; resubmitting the same event returns the original record and creates no new push task
-- **Bounded retries** -- Timeouts, 429 and 5xx are retried with backoff from 30 seconds up to 1 hour, then marked failed; parameter or auth errors fail immediately
-- **Quiet inbox page** -- "待处理" (Pending) holds only open `action` items, everything else goes to "最近动态" (Recent) grouped by day; delivery status and handled state are independent
+- **Repeated alert aggregation** -- Alerts with the same source and title are pushed once per aggregation window (30 minutes by default, configurable); later ones are marked aggregated
+- **Bounded retries** -- Timeouts, 429 and 5xx are retried with backoff from 30 seconds up to 1 hour, then marked failed; parameter or auth errors fail immediately; failed pushes can be retried manually
+- **Quiet inbox page** -- "待处理" (Pending) holds only open `action` items, everything else goes to "最近动态" (Recent) grouped by day; undo handled, retry failed pushes and load older items; delivery status and handled state are independent
 - **Loopback by default** -- The port is published only on `127.0.0.1`, and an event source key cannot read the inbox
 
 ---
@@ -114,6 +115,7 @@ Settings come from environment variables or the JSON file pointed to by `SECRETS
 | `BARK_KEY` | Yes | Bark device key |
 | `BARK_URL` | No | Bark server URL, defaults to `https://api.day.app` |
 | `DATA_DIR` | No | SQLite data directory, defaults to `./data` |
+| `AGGREGATE_WINDOW` | No | Aggregation window in seconds for identical alerts, defaults to `1800`; set `0` to disable |
 
 > [!NOTE]
 > Keys are read only from local environment variables or `secrets.json`. `secrets.json` and `data/` are in `.gitignore` and never committed. `secrets.example.json` contains placeholders only, and startup exits with an error if the configuration is missing or invalid.
@@ -134,6 +136,7 @@ Settings come from environment variables or the JSON file pointed to by `SECRETS
 - **Event types**: `record` is stored and not pushed; `alert` is stored and pushed; `action` is stored, pushed and marked pending in the inbox until you handle it manually.
 - **Pushing**: The event and its push task are written in the same SQLite transaction. A background thread pulls tasks from the database and sends them; unsent tasks continue after a process restart.
 - **Dedupe**: `source + event_id` is unique. Resubmitting the same event returns the original record (201 the first time, 200 afterwards) and creates no new push task.
+- **Aggregation**: when an `alert` or `action` with the same source and title as an existing pending, sending or accepted task falls inside `AGGREGATE_WINDOW`, the new event is not pushed again and is marked aggregated.
 - **Permissions**: An event source key cannot read the inbox; viewing and handling require the separate admin key.
 
 ### Sending Events
@@ -168,7 +171,9 @@ The page is plain HTML/CSS with vanilla JS, supports dark mode and switches to a
 
 - **待处理 (Pending)**: shows open `action` items only, and the count includes unfinished actions only. Clicking "标记已处理" moves the event into history.
 - **最近动态 (Recent)**: everything else, grouped by "today / yesterday / date", including handled `action` items, `alert` and `record`.
-- **Delivery details**: events whose push failed or is waiting for a retry can expand "详情" to show the failure reason recorded by the server.
+- **Delivery details**: events whose push failed, is waiting for a retry, or was aggregated can expand "详情" to show the reason or note recorded by the server.
+- **Undo and retry**: handled `action` items can be returned to Pending with "撤销"; failed pushes can be re-queued with "重试推送".
+- **Load older**: Recent loads 50 items at a time; click "加载更早的动态" at the bottom to load older items.
 
 ### Connecting Other Docker Containers on the NAS
 
@@ -202,6 +207,7 @@ The `pushhub` network is created automatically by `docker compose up`. For conta
 | Sending | Request in flight |
 | Accepted by channel | The Bark server accepted the request |
 | Failed | Parameter or auth error, or retries exhausted |
+| Aggregated | An identical alert was already notified inside the aggregation window |
 
 > [!IMPORTANT]
 > "Accepted by channel" only means the Bark server accepted the request; it does not mean the phone received the notification. Retrying after a timeout may deliver a duplicate. Network timeouts, 429 and 5xx are retried after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 1 hour, then marked failed; explicit parameter or auth errors fail immediately.
@@ -250,9 +256,10 @@ Do these steps locally to confirm a locked iPhone receives the push notification
 | Ingest | Single event endpoint with per-key sources | ✅ |
 | Ingest | Three event types, idempotent dedupe, transactional writes | ✅ |
 | Push | Bark delivery, backoff retries, restart recovery | ✅ |
+| Push | Aggregation of identical alerts by source and title (configurable window) | ✅ |
 | Inbox | Pending / Recent views, mark handled, delivery details | ✅ |
+| Inbox | Undo handled, retry failed pushes, load older items | ✅ |
 | Ingest | Public webhooks | 📋 |
-| Push | Alert aggregation across different `event_id` values | 📋 |
 | Push | Complex rules | 📋 |
 | Push | Multi-channel delivery | 📋 |
 
@@ -270,7 +277,7 @@ No. It only means the Bark server accepted the request, not that the iPhone rece
 <details>
 <summary>Will submitting the same event twice push twice?</summary>
 
-No. `source + event_id` is unique, so a duplicate submission returns the original record (HTTP 200) and creates no new push task. Only events with different `event_id` values are pushed separately.
+No. `source + event_id` is unique, so a duplicate submission returns the original record (HTTP 200) and creates no new push task. Events with different `event_id` values but the same source and title are pushed only once per aggregation window (`AGGREGATE_WINDOW`, 30 minutes by default); later ones are marked aggregated.
 
 </details>
 
@@ -284,7 +291,7 @@ Yes. The service publishes only on the host's `127.0.0.1:8787` and needs no publ
 <details>
 <summary>Are failed pushes retried? Where can I see the failure reason?</summary>
 
-Network timeouts, HTTP 429 and 5xx are retried after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 1 hour, then marked failed. Explicit parameter or auth errors (such as Bark returning 400) fail immediately with no retry. In the inbox, click "详情" under an event to expand the failure reason recorded by the server.
+Network timeouts, HTTP 429 and 5xx are retried after 30 seconds, 2 minutes, 10 minutes, 30 minutes and 1 hour, then marked failed. Explicit parameter or auth errors (such as Bark returning 400) fail immediately with no retry. You can also click "重试推送" in the inbox to re-queue a failed push manually, and click "详情" to expand the failure reason recorded by the server.
 
 </details>
 
