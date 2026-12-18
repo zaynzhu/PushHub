@@ -9,6 +9,8 @@ RECORD_TYPE = "record"
 
 DEFAULT_BARK_URL = "https://api.day.app"
 DEFAULT_DATA_DIR = "./data"
+# 同一来源、同一标题的提醒在这个窗口（秒）内只推送一次；设 0 关闭聚合
+DEFAULT_AGGREGATE_WINDOW = 1800
 
 
 @dataclass(frozen=True)
@@ -19,6 +21,7 @@ class Settings:
     sources: dict
     data_dir: str = DEFAULT_DATA_DIR
     bark_url: str = DEFAULT_BARK_URL
+    aggregate_window: int = DEFAULT_AGGREGATE_WINDOW
 
 
 def _parse_sources(raw):
@@ -50,6 +53,13 @@ def load_settings():
 
     admin_key = values.get("ADMIN_KEY", "")
     bark_key = values.get("BARK_KEY", "")
+    try:
+        aggregate_window = int(values.get("AGGREGATE_WINDOW", DEFAULT_AGGREGATE_WINDOW))
+        if aggregate_window < 0:
+            raise ValueError
+    except ValueError:
+        aggregate_window = DEFAULT_AGGREGATE_WINDOW
+        errors.append("AGGREGATE_WINDOW 必须是非负整数（秒）")
     if not admin_key:
         errors.append("缺少 ADMIN_KEY（管理密钥）")
     if not bark_key:
@@ -70,4 +80,5 @@ def load_settings():
         sources=sources,
         data_dir=values.get("DATA_DIR") or DEFAULT_DATA_DIR,
         bark_url=values.get("BARK_URL") or DEFAULT_BARK_URL,
+        aggregate_window=aggregate_window,
     )

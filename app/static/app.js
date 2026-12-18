@@ -5,11 +5,16 @@ const PUSH_LABEL = {
   pending: '等待推送',
   sending: '正在推送',
   accepted: '推送已受理',
-  failed: '推送失败'
+  failed: '推送失败',
+  aggregated: '已聚合'
 }
-// 只有这两种状态有可展开的补充说明
+const AGGREGATED_NOTE = '聚合窗口内已有相同提醒，本次未重复推送。'
+const PAGE_SIZE = 50
 let adminKey = sessionStorage.getItem(ADMIN_KEY_NAME) || ''
-let events = []
+let pendingEvents = []
+let historyEvents = []
+let historyCursor = null
+let historyHasMore = false
 const pendingRows = document.getElementById('pending-rows')
 const days = document.getElementById('days')
 
@@ -68,6 +73,26 @@ async function request(path, options = {}) {
   return response.json()
 }
 
+// 行内的小操作链接：撤销、重试推送
+function linkButton(text, hint, path, failPrefix) {
+  const button = el('button', 'link', text)
+  button.type = 'button'
+  button.title = hint
+  button.addEventListener('click', async () => {
+    button.disabled = true
+    showError('')
+    try {
+      await request(path, { method: 'POST' })
+    } catch (error) {
+      showError(failPrefix + '：' + error.message)
+      button.disabled = false
+      return
+    }
+    await load()
+  })
+  return button
+}
+
 // 一条事件：标题、摘要、辅助信息和投递详情都在正文里，操作按钮单独放
 function eventItem(event, withAction, open) {
   const item = el('li', 'event' + (withAction ? ' has-action' : ''))
@@ -87,14 +112,23 @@ function eventItem(event, withAction, open) {
   time.dateTime = event.created_at
   meta.append(source, document.createTextNode(' · '), time)
   // 待处理区本身就是状态，历史区才需要“已处理 / 提醒 / 记录”标签
-  if (!withAction) meta.append(document.createTextNode(' · ' + historyLabel(event)))
+  if (!withAction) {
+    meta.append(document.createTextNode(' · ' + historyLabel(event)))
+    if (event.type === 'action' && event.handled) {
+      meta.append(' ', linkButton('撤销', '撤销已处理，恢复为待处理', '/api/events/' + event.id + '/unhandle', '没能撤销'))
+    }
+  }
   if (event.push_status !== 'none') {
     meta.append(document.createTextNode(' · '), el('span', 'event-push push-' + event.push_status, PUSH_LABEL[event.push_status] || event.push_status))
   }
+  if (event.push_status === 'failed') {
+    meta.append(' ', linkButton('重试推送', '重新排队推送这条提醒', '/api/events/' + event.id + '/retry-push', '没能重试推送'))
+  }
   body.append(meta)
 
-  if (event.last_error) {
-    const detail = el('p', 'event-detail', event.last_error)
+  const note = event.last_error || (event.push_status === 'aggregated' ? AGGREGATED_NOTE : '')
+  if (note) {
+    const detail = el('p', 'event-detail', note)
     detail.hidden = !open
     const toggle = el('button', 'link detail-toggle', open ? '收起' : '详情')
     toggle.type = 'button'
@@ -148,9 +182,9 @@ function render() {
     .filter(detail => !detail.hidden)
     .map(detail => detail.closest('.event').dataset.id))
 
-  const pending = events.filter(isPending)
+  const pending = pendingEvents
   // 动态按发生时间倒序，同一秒内按 id 倒序，保证同一天的事件相邻
-  const history = events
+  const history = historyEvents
     .filter(event => !isPending(event))
     .sort((a, b) => (new Date(b.created_at) - new Date(a.created_at)) || (b.id - a.id))
 
@@ -180,12 +214,22 @@ function render() {
   days.hidden = history.length === 0
   const empty = document.getElementById('recent-empty')
   empty.hidden = history.length > 0
-  empty.textContent = events.length ? '暂时没有其他动态。' : '还没有收到任何事件。'
+  empty.textContent = (pending.length || history.length) ? '暂时没有其他动态。' : '还没有收到任何事件。'
+  document.getElementById('load-more').hidden = !historyHasMore
 }
 
 async function load() {
   try {
-    events = await request('/api/events')
+    // 刷新时保留已经加载的深度
+    const limit = Math.min(1000, Math.max(PAGE_SIZE, historyEvents.length))
+    const [pending, page] = await Promise.all([
+      request('/api/events?pending=true&limit=1000'),
+      request('/api/events?limit=' + limit)
+    ])
+    pendingEvents = pending
+    historyEvents = page
+    historyCursor = page.length ? Math.min(...page.map(event => event.id)) : null
+    historyHasMore = page.length === limit && limit < 1000
   } catch (error) {
     if (error.message.startsWith('管理密钥无效')) {
       forgetKey()
@@ -203,9 +247,29 @@ async function load() {
   return true
 }
 
+async function loadMore() {
+  if (historyCursor === null) return
+  const button = document.getElementById('load-more')
+  button.disabled = true
+  try {
+    const page = await request('/api/events?limit=' + PAGE_SIZE + '&before_id=' + historyCursor)
+    historyEvents = historyEvents.concat(page)
+    if (page.length) historyCursor = Math.min(...page.map(event => event.id))
+    historyHasMore = page.length === PAGE_SIZE
+    render()
+  } catch (error) {
+    showError('加载更早的动态失败：' + error.message)
+  } finally {
+    button.disabled = false
+  }
+}
+
 function forgetKey() {
   adminKey = ''
-  events = []
+  pendingEvents = []
+  historyEvents = []
+  historyCursor = null
+  historyHasMore = false
   sessionStorage.removeItem(ADMIN_KEY_NAME)
   clearLists()
 }
@@ -234,6 +298,7 @@ document.getElementById('disconnect').addEventListener('click', () => {
 })
 
 document.getElementById('refresh').addEventListener('click', () => load())
+document.getElementById('load-more').addEventListener('click', loadMore)
 
 // 自动刷新投递状态；键盘用户正在收件箱里操作时跳过，避免打断
 setInterval(() => {

@@ -107,18 +107,24 @@ def build_app(settings=None, start_worker=True, bark_transport=None):
         if body.type not in TYPES:
             raise HTTPException(status_code=422, detail="type 必须是 record、alert 或 action")
         event, created = app.state.core.store.create_event(
-            source, body.type, body.event_id, body.title, body.summary
+            source, body.type, body.event_id, body.title, body.summary,
+            aggregate_window=settings.aggregate_window,
         )
         return JSONResponse(status_code=201 if created else 200, content=event)
 
     @app.get("/api/events")
-    async def list_events(request: Request, type: str = "", limit: int = 200):
+    async def list_events(request: Request, type: str = "", limit: int = 200,
+                           before_id: int | None = None, pending: bool = False):
         require_admin(request)
         if not 1 <= limit <= 1000:
             raise HTTPException(status_code=422, detail="limit 必须在 1 到 1000 之间")
         if type and type not in TYPES:
             raise HTTPException(status_code=422, detail="type 必须是 record、alert 或 action")
-        return app.state.core.store.list_events(event_type=type or None, limit=limit)
+        if before_id is not None and before_id < 1:
+            raise HTTPException(status_code=422, detail="before_id 必须是正整数")
+        return app.state.core.store.list_events(
+            event_type=type or None, limit=limit, before_id=before_id, pending_only=pending
+        )
 
     @app.post("/api/events/{event_id}/handle")
     async def handle_event(event_id: int, request: Request):
@@ -129,5 +135,27 @@ def build_app(settings=None, start_worker=True, bark_transport=None):
         if event["type"] != "action":
             raise HTTPException(status_code=422, detail="只有 action 类型的事件可以标记已处理")
         return app.state.core.store.mark_handled(event_id)
+
+    @app.post("/api/events/{event_id}/unhandle")
+    async def unhandle_event(event_id: int, request: Request):
+        require_admin(request)
+        event = app.state.core.store.get_event(event_id)
+        if event is None:
+            raise HTTPException(status_code=404, detail="事件不存在")
+        if event["type"] != "action":
+            raise HTTPException(status_code=422, detail="只有 action 类型的事件可以撤销已处理")
+        if not event["handled"]:
+            raise HTTPException(status_code=422, detail="该事件当前没有标记为已处理")
+        return app.state.core.store.unhandle(event_id)
+
+    @app.post("/api/events/{event_id}/retry-push")
+    async def retry_push(event_id: int, request: Request):
+        require_admin(request)
+        event = app.state.core.store.get_event(event_id)
+        if event is None:
+            raise HTTPException(status_code=404, detail="事件不存在")
+        if not app.state.core.store.requeue_failed_task(event_id):
+            raise HTTPException(status_code=422, detail="只有推送失败的事件可以重试推送")
+        return app.state.core.store.get_event(event_id)
 
     return app

@@ -294,6 +294,14 @@ button { cursor: pointer; }
 
 .day:first-child .day-title { margin-top: 12px; }
 
+.load-more {
+  display: block;
+  margin: 18px auto 0;
+  font-size: 14px;
+}
+
+.push-aggregated { color: var(--muted); }
+
 @media (max-width: 640px) {
   .wrap { padding: 0 18px 64px; }
 
